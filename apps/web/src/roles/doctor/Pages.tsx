@@ -12,13 +12,14 @@ import {
   ListBulletIcon,
   ClockIcon,
 } from '@heroicons/react/24/outline';
-import { Button, cx, MonthCalendar, PageHeader, SearchInput, StatTile, Tabs, type CalendarEvent } from '../../ui';
+import { Button, cx, MonthCalendar, PageHeader, StatTile, Tabs, type CalendarEvent } from '../../ui';
 import { useSession } from '../../lib/session';
 import { asAddress, asName, asText, refName, useCreate, useList, useRecord, type Rec } from '../../lib/records';
 import { entityOf, parentFieldFor, useSchema, type EntityInfo } from '../../lib/schema';
 import { addDays, age, dayKey, formatDate, formatDateLong, formatTime, greeting, todayKey } from '../../lib/format';
-import { useDebounced, useTitle } from '../../lib/hooks';
+import { useTitle } from '../../lib/hooks';
 import { RecordForm } from '../../components/fields';
+import { EntityTable } from '../../components/EntityTable';
 import { CreateDrawer, RecordDrawer } from '../../components/RecordDrawer';
 import { Avatar, Empty, InlineError, Page, Panel, Section, SkeletonRows, StatusPill, TextLink, toneFor, useToast } from '../../components/ui';
 import { AppointmentRow, Row, isCancelled } from '../shared/cards';
@@ -187,7 +188,7 @@ export const DoctorSchedule = () => {
   const list = useMyAppointments(Boolean(entity?.can.read), 'doctor-schedule');
   const [month, setMonth] = useState(() => new Date());
   const [day, setDay] = useState(todayKey());
-  const [view, setView] = useState<'calendar' | 'list'>('calendar');
+  const [view, setView] = useState<'calendar' | 'table'>('calendar');
   const [openId, setOpenId] = useState<string | null>(null);
   const records = list.data?.records ?? [];
 
@@ -202,7 +203,6 @@ export const DoctorSchedule = () => {
     [records],
   );
   const dayRecords = records.filter((a) => dayKey(a.dateOfAppointment) === day);
-  const upcoming = records.filter((a) => dayKey(a.dateOfAppointment) >= todayKey());
 
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
@@ -212,7 +212,7 @@ export const DoctorSchedule = () => {
         title="Schedule"
         actions={
           <div className="inline-flex rounded-xl bg-steel-100 p-1">
-            {(['calendar', 'list'] as const).map((v) => (
+            {(['calendar', 'table'] as const).map((v) => (
               <button
                 key={v}
                 type="button"
@@ -221,7 +221,7 @@ export const DoctorSchedule = () => {
                 className={cx('flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium', view === v ? 'bg-white shadow-sm' : 'text-steel-600')}
               >
                 {v === 'calendar' ? <CalendarDaysIcon className="h-4 w-4" /> : <ListBulletIcon className="h-4 w-4" />}
-                {v === 'calendar' ? 'Calendar' : 'Upcoming'}
+                {v === 'calendar' ? 'Calendar' : 'Table'}
               </button>
             ))}
           </div>
@@ -245,16 +245,15 @@ export const DoctorSchedule = () => {
             )}
           </Section>
         </div>
-      ) : list.isLoading ? (
-        <SkeletonRows rows={5} />
-      ) : upcoming.length === 0 ? (
-        <Empty icon={<CalendarDaysIcon className="h-6 w-6" />} title="No upcoming appointments" />
       ) : (
-        <Panel>
-          {upcoming.map((a) => (
-            <AppointmentRow key={a.id} appt={a} showPatient showDoctor={false} onOpen={() => setOpenId(a.id)} />
-          ))}
-        </Panel>
+        <EntityTable
+          entity={entity}
+          columns={['dateOfAppointment', 'patient', 'reasonForAppointment', 'status'].filter((c) => entity.readFields.includes(c))}
+          defaultSort={{ field: 'dateOfAppointment', order: 'desc' }}
+          onOpen={(r) => setOpenId(r.id)}
+          emptyTitle="No appointments"
+          source="doctor-schedule-table"
+        />
       )}
       <AppointmentDrawer entity={entity} id={openId} onClose={() => setOpenId(null)} />
     </Page>
@@ -268,41 +267,19 @@ export const DoctorPatients = () => {
   const { data: schema } = useSchema();
   const entity = entityOf(schema, 'patients');
   const navigate = useNavigate();
-  const [search, setSearch] = useState('');
-  const q = useDebounced(search, 300);
-  const list = useList('patients', { rows: 200, sort: 'name', order: 'asc', q, source: 'doctor-patients' }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
   return (
     <Page>
-      <PageHeader title="My patients" description={list.data ? `${list.data.total} patient${list.data.total === 1 ? '' : 's'} under your care` : undefined} />
-      <SearchInput value={search} onChange={setSearch} placeholder="Search by name…" className="max-w-md" />
-      {list.isLoading ? (
-        <SkeletonRows rows={5} />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : records.length === 0 ? (
-        <Empty icon={<UserGroupIcon className="h-6 w-6" />} title={q ? `No patients match “${q}”` : 'No patients yet'} />
-      ) : (
-        <Panel>
-          {records.map((p) => {
-            const name = asName(p.name)?.full ?? '';
-            const a = age(p.dateOfBirth);
-            return (
-              <Row key={p.id} onClick={() => navigate(`/doctor/patients/${p.id}`)}>
-                <Avatar name={name} />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-steel-900">{name}</p>
-                  <p className="truncate text-sm text-steel-500">
-                    {[a !== null ? `${a} yrs` : '', asText(p.dateOfBirth) && `DOB ${formatDate(p.dateOfBirth)}`, asText(p.phone)].filter(Boolean).join(' · ')}
-                  </p>
-                </div>
-              </Row>
-            );
-          })}
-        </Panel>
-      )}
+      <PageHeader title="My patients" description="Open a patient to see their chart." />
+      <EntityTable
+        entity={entity}
+        columns={['name', 'dateOfBirth', 'phone', 'email'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={entity.readFields.includes('name') ? { field: 'name', order: 'asc' } : undefined}
+        onOpen={(r) => navigate(`/doctor/patients/${r.id}`)}
+        emptyTitle="No patients yet"
+        source="doctor-patients"
+      />
     </Page>
   );
 };
@@ -416,10 +393,8 @@ export const StaffMessages = ({ source, counterpart }: { source: string; counter
   const [compose, setCompose] = useState(false);
   const create = useCreate('messages');
   const toast = useToast();
-  const list = useList('messages', { rows: 200, sort: 'dateSent', order: 'desc', source }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
   return (
     <Page>
       <PageHeader
@@ -432,19 +407,14 @@ export const StaffMessages = ({ source, counterpart }: { source: string; counter
           )
         }
       />
-      {list.isLoading ? (
-        <SkeletonRows rows={5} />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : records.length === 0 ? (
-        <Empty icon={<ChatBubbleLeftRightIcon className="h-6 w-6" />} title="No messages" />
-      ) : (
-        <Panel>
-          {records.map((m) => (
-            <MessageRow key={m.id} message={m} counterpart={counterpart} onOpen={() => setParams({ open: m.id }, { replace: true })} />
-          ))}
-        </Panel>
-      )}
+      <EntityTable
+        entity={entity}
+        columns={['dateSent', 'subject', counterpart, 'priority'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={{ field: 'dateSent', order: 'desc' }}
+        onOpen={(m) => setParams({ open: m.id }, { replace: true })}
+        emptyTitle="No messages"
+        source={source}
+      />
       <RecordDrawer entity={entity} id={openId} onClose={() => setParams({}, { replace: true })} source={source} title={(r) => asText(r.subject) || '(No subject)'} />
       <CreateDrawer open={compose} onClose={() => setCompose(false)} title="New message">
         <RecordForm

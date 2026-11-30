@@ -3,32 +3,26 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { api } from '../../lib/api';
 import {
-  ArrowDownTrayIcon,
-  BeakerIcon,
   CalendarDaysIcon,
-  ChatBubbleLeftRightIcon,
-  ClipboardDocumentListIcon,
-  DocumentIcon,
-  DocumentTextIcon,
   EnvelopeIcon,
   MapPinIcon,
   PencilSquareIcon,
   PhoneIcon,
-  PhotoIcon,
   PlusIcon,
   TrashIcon,
 } from '@heroicons/react/24/outline';
 import { Button, ConfirmDialog, cx, MonthCalendar, PageHeader, type CalendarEvent } from '../../ui';
 import { useSession } from '../../lib/session';
-import { asAddress, asFile, asText, fileHref, refName, useCreate, useDelete, useList, type Rec } from '../../lib/records';
+import { asAddress, asText, refName, useCreate, useDelete, useList, type Rec } from '../../lib/records';
 import { entityOf, useSchema, type EntityInfo } from '../../lib/schema';
-import { age, dayKey, fileSize, formatDate, formatDateLong, formatTime, relative } from '../../lib/format';
+import { age, dayKey, formatDate, formatDateLong, formatTime, relative } from '../../lib/format';
 import { useTitle } from '../../lib/hooks';
 import { RecordForm } from '../../components/fields';
+import { EntityTable } from '../../components/EntityTable';
 import { CreateDrawer, RecordDrawer } from '../../components/RecordDrawer';
-import { Avatar, Empty, InlineError, Page, Panel, SafeHtml, SkeletonRows, StatusPill, useToast } from '../../components/ui';
-import { AppointmentRow, IconBubble, Row, isCancelled, splitAppointments } from '../shared/cards';
-import { MessageRow, RefillPill } from './Home';
+import { Avatar, Empty, Page, Panel, SafeHtml, SkeletonRows, StatusPill, useToast } from '../../components/ui';
+import { isCancelled, splitAppointments } from '../shared/cards';
+import { RefillPill } from './Home';
 import { NotAvailable } from '../shared/EntityPages';
 
 /** Opens the drawer named in ?open=… and keeps the URL in step. */
@@ -80,7 +74,6 @@ const usePatientEntity = (slug: string) => {
   return { schema, entity: entityOf(schema, slug) };
 };
 
-const Loading = () => <SkeletonRows rows={4} />;
 
 // ── Appointments ──────────────────────────────────────────────────────────
 
@@ -88,12 +81,12 @@ export const PatientAppointments = () => {
   useTitle('Appointments');
   const { schema, entity } = usePatientEntity('appointments');
   const navigate = useNavigate();
-  const [tab, setTab] = useState<'upcoming' | 'past' | 'calendar'>('upcoming');
+  const [tab, setTab] = useState<'table' | 'calendar'>('table');
   const [month, setMonth] = useState(() => new Date());
   const [openId, setOpen] = useOpenParam();
   const booking = useBookingEnabled();
   const list = useList('appointments', { rows: 1000, sort: 'dateOfAppointment', order: 'asc', source: 'patient-appointments' }, Boolean(entity?.can.read));
-  const { upcoming, past } = useMemo(() => splitAppointments(list.data?.records ?? []), [list.data]);
+  const { upcoming } = useMemo(() => splitAppointments(list.data?.records ?? []), [list.data]);
   const events = useMemo<CalendarEvent[]>(
     () =>
       (list.data?.records ?? []).map((a) => ({
@@ -106,7 +99,6 @@ export const PatientAppointments = () => {
   );
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const shown = tab === 'upcoming' ? upcoming : past;
 
   return (
     <Page>
@@ -125,27 +117,33 @@ export const PatientAppointments = () => {
         value={tab}
         onChange={setTab}
         options={[
-          { id: 'upcoming', label: 'Upcoming', count: upcoming.filter((a) => !isCancelled(a)).length },
-          { id: 'past', label: 'Past', count: past.length },
+          { id: 'table', label: 'All appointments', count: list.data ? list.data.records.length : undefined },
           { id: 'calendar', label: 'Calendar' },
         ]}
       />
       {tab === 'calendar' ? (
         <MonthCalendar month={month} onMonthChange={setMonth} events={events} loading={list.isLoading} onEventClick={(e) => setOpen(e.id)} />
-      ) : list.isLoading ? (
-        <Loading />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : shown.length === 0 ? (
-        <Empty
-          icon={<CalendarDaysIcon className="h-6 w-6" />}
-          title={tab === 'upcoming' ? 'No upcoming appointments' : 'No past appointments'}
-          action={tab === 'upcoming' && booking && <Button variant="primary" onClick={() => navigate('/patient/book')}>Book an appointment</Button>}
-        >
-          {tab === 'upcoming' ? (booking ? 'Pick a time that works for you.' : 'When your care team books a visit, it will show up here.') : undefined}
-        </Empty>
       ) : (
-        <GroupedByMonth records={shown} dateKey="dateOfAppointment" render={(a) => <AppointmentRow key={a.id} appt={a} onOpen={() => setOpen(a.id)} />} />
+        <>
+          {upcoming.length === 0 && !list.isLoading && booking && (
+            <Empty
+              icon={<CalendarDaysIcon className="h-6 w-6" />}
+              title="No upcoming appointments"
+              action={<Button variant="primary" onClick={() => navigate('/patient/book')}>Book an appointment</Button>}
+            >
+              Pick a time that works for you.
+            </Empty>
+          )}
+          <EntityTable
+            entity={entity}
+            columns={['dateOfAppointment', 'doctor', 'reasonForAppointment', 'status'].filter((c) => entity.readFields.includes(c))}
+            defaultSort={{ field: 'dateOfAppointment', order: 'desc' }}
+            onOpen={(r) => setOpen(r.id)}
+            emptyTitle="No appointments yet"
+            emptyDescription={booking ? undefined : 'When your care team books a visit, it will show up here.'}
+            source="patient-appointments"
+          />
+        </>
       )}
       <RecordDrawer
         entity={entity}
@@ -175,26 +173,6 @@ export const PatientAppointments = () => {
   );
 };
 
-const GroupedByMonth = ({ records, dateKey, render }: { records: Rec[]; dateKey: string; render: (r: Rec) => ReactNode }) => {
-  const groups = useMemo(() => {
-    const map = new Map<string, Rec[]>();
-    for (const r of records) {
-      const label = asText(r[dateKey]) ? new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(new Date(asText(r[dateKey]))) : 'No date';
-      map.set(label, [...(map.get(label) ?? []), r]);
-    }
-    return [...map.entries()];
-  }, [records, dateKey]);
-  return (
-    <div className="space-y-6">
-      {groups.map(([label, rows]) => (
-        <section key={label} aria-label={label}>
-          <h2 className="mb-2 px-1 text-xs font-semibold uppercase tracking-wide text-steel-500">{label}</h2>
-          <Panel>{rows.map(render)}</Panel>
-        </section>
-      ))}
-    </div>
-  );
-};
 
 export const DetailList = ({ items }: { items: Array<[string, ReactNode]> }) => (
   <dl className="divide-y divide-steel-100 rounded-xl border border-steel-200">
@@ -215,38 +193,20 @@ export const PatientResults = () => {
   useTitle('Test results');
   const { schema, entity } = usePatientEntity('test-results');
   const [openId, setOpen] = useOpenParam();
-  const list = useList('test-results', { rows: 500, sort: 'testDate', order: 'desc', source: 'patient-results' }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
   return (
     <Page>
       <PageHeader title="Test results" description="Lab and imaging results your care team has released to you." />
-      {list.isLoading ? (
-        <Loading />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : records.length === 0 ? (
-        <Empty icon={<BeakerIcon className="h-6 w-6" />} title="No test results yet">
-          Results appear here once your care team releases them.
-        </Empty>
-      ) : (
-        <Panel>
-          {records.map((r) => (
-            <Row key={r.id} onClick={() => setOpen(r.id)}>
-              <IconBubble icon={BeakerIcon} tone="violet" />
-              <div className="min-w-0 flex-1">
-                <p className="truncate font-medium text-steel-900">{asText(r.testType) || 'Test result'}</p>
-                <p className="truncate text-sm text-steel-500">
-                  {formatDate(r.testDate)}
-                  {refName(r.doctor) && ` · ${refName(r.doctor)}`}
-                </p>
-              </div>
-              <StatusPill value={r.status} />
-            </Row>
-          ))}
-        </Panel>
-      )}
+      <EntityTable
+        entity={entity}
+        columns={['testType', 'testDate', 'doctor', 'status'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={{ field: 'testDate', order: 'desc' }}
+        onOpen={(r) => setOpen(r.id)}
+        emptyTitle="No test results yet"
+        emptyDescription="Results appear here once your care team releases them."
+        source="patient-results"
+      />
       <RecordDrawer
         entity={entity}
         id={openId}
@@ -283,63 +243,24 @@ export const PatientResults = () => {
 
 // ── Medications ───────────────────────────────────────────────────────────
 
-const isActiveMed = (m: Rec) => !asText(m.status) || /active|current/i.test(asText(m.status));
 
 export const PatientMedications = () => {
   useTitle('Medications');
   const { schema, entity } = usePatientEntity('prescriptions');
-  const [tab, setTab] = useState<'active' | 'past'>('active');
   const [openId, setOpen] = useOpenParam();
-  const list = useList('prescriptions', { rows: 500, sort: 'datePrescribed', order: 'desc', source: 'patient-medications' }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
-  const active = records.filter(isActiveMed);
-  const past = records.filter((m) => !isActiveMed(m));
-  const shown = tab === 'active' ? active : past;
   return (
     <Page>
       <PageHeader title="Medications" description="Prescriptions from your care team. Always follow the instructions on your pharmacy label." />
-      <Segmented
-        value={tab}
-        onChange={setTab}
-        options={[
-          { id: 'active', label: 'Current', count: active.length },
-          { id: 'past', label: 'Past', count: past.length },
-        ]}
+      <EntityTable
+        entity={entity}
+        columns={['medicationName', 'dosage', 'status', 'datePrescribed', 'doctor', 'refillsRemaining'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={{ field: 'datePrescribed', order: 'desc' }}
+        onOpen={(r) => setOpen(r.id)}
+        emptyTitle="No medications"
+        source="patient-medications"
       />
-      {list.isLoading ? (
-        <Loading />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : shown.length === 0 ? (
-        <Empty icon={<ClipboardDocumentListIcon className="h-6 w-6" />} title={tab === 'active' ? 'No current medications' : 'No past medications'} />
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2">
-          {shown.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => setOpen(m.id)}
-              className="flex flex-col rounded-2xl border border-steel-200 bg-white p-5 text-left shadow-sm transition hover:border-brand-300 hover:shadow focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500"
-            >
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <p className="truncate text-lg font-semibold text-steel-900">{asText(m.medicationName)}</p>
-                  <p className="text-sm text-steel-600">{asText(m.dosage)}</p>
-                </div>
-                <StatusPill value={m.status} />
-              </div>
-              <div className="mt-4 flex items-center justify-between gap-3 border-t border-steel-100 pt-3 text-sm text-steel-500">
-                <span className="truncate">
-                  {refName(m.doctor) || 'Prescribed'} · {formatDate(m.datePrescribed)}
-                </span>
-                <RefillPill refills={m.refillsRemaining} />
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
       <RecordDrawer
         entity={entity}
         id={openId}
@@ -381,10 +302,8 @@ export const PatientMessages = () => {
   const [compose, setCompose] = useOpenParam('compose');
   const create = useCreate('messages');
   const toast = useToast();
-  const list = useList('messages', { rows: 200, sort: 'dateSent', order: 'desc', source: 'patient-messages' }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
   const canSend = entity.can.create;
   return (
     <Page>
@@ -399,31 +318,15 @@ export const PatientMessages = () => {
           )
         }
       />
-      {list.isLoading ? (
-        <Loading />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : records.length === 0 ? (
-        <Empty
-          icon={<ChatBubbleLeftRightIcon className="h-6 w-6" />}
-          title="No messages yet"
-          action={
-            canSend && (
-              <Button variant="primary" onClick={() => setCompose('1')}>
-                Write to your care team
-              </Button>
-            )
-          }
-        >
-          Ask a question, request a refill, or follow up on a visit.
-        </Empty>
-      ) : (
-        <Panel>
-          {records.map((m) => (
-            <MessageRow key={m.id} message={m} onOpen={() => setOpen(m.id)} />
-          ))}
-        </Panel>
-      )}
+      <EntityTable
+        entity={entity}
+        columns={['dateSent', 'subject', 'doctor', 'priority'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={{ field: 'dateSent', order: 'desc' }}
+        onOpen={(r) => setOpen(r.id)}
+        emptyTitle="No messages yet"
+        emptyDescription="Ask a question, request a refill, or follow up on a visit."
+        source="patient-messages"
+      />
       <RecordDrawer
         entity={entity}
         id={openId}
@@ -483,7 +386,6 @@ export const PatientMessages = () => {
 
 // ── Documents ─────────────────────────────────────────────────────────────
 
-const docIcon = (type: string | null | undefined) => (type?.startsWith('image/') ? PhotoIcon : type === 'application/pdf' ? DocumentTextIcon : DocumentIcon);
 
 export const PatientDocuments = () => {
   useTitle('Documents');
@@ -492,10 +394,8 @@ export const PatientDocuments = () => {
   const [upload, setUpload] = useOpenParam('upload');
   const create = useCreate('documents');
   const toast = useToast();
-  const list = useList('documents', { rows: 500, sort: 'uploadDate', order: 'desc', source: 'patient-documents' }, Boolean(entity?.can.read));
   if (!schema) return null;
   if (!entity?.can.read) return <NotAvailable />;
-  const records = list.data?.records ?? [];
   return (
     <Page>
       <PageHeader
@@ -509,47 +409,15 @@ export const PatientDocuments = () => {
           )
         }
       />
-      {list.isLoading ? (
-        <Loading />
-      ) : list.error ? (
-        <InlineError error={list.error} onRetry={() => void list.refetch()} />
-      ) : records.length === 0 ? (
-        <Empty icon={<DocumentIcon className="h-6 w-6" />} title="No documents yet" action={entity.can.create && <Button variant="primary" onClick={() => setUpload('1')}>Upload a document</Button>}>
-          Upload insurance cards, referral letters, or forms your care team asked for.
-        </Empty>
-      ) : (
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
-          {records.map((d) => {
-            const f = asFile(d.file);
-            const Icon = docIcon(f?.type);
-            return (
-              <div key={d.id} className="flex flex-col rounded-2xl border border-steel-200 bg-white p-4 shadow-sm">
-                <button type="button" onClick={() => setOpen(d.id)} className="flex items-start gap-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-500">
-                  <IconBubble icon={Icon} tone="sky" />
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium text-steel-900">{asText(d.documentType) || f?.filename || 'Document'}</p>
-                    <p className="truncate text-sm text-steel-500">{f?.filename}</p>
-                  </div>
-                </button>
-                <div className="mt-4 flex items-center justify-between border-t border-steel-100 pt-3 text-xs text-steel-500">
-                  <span>
-                    {formatDate(d.uploadDate)}
-                    {f?.size ? ` · ${fileSize(f.size)}` : ''}
-                  </span>
-                  {f && (
-                    <a
-                      href={fileHref('documents', d.id, 'file', { source: 'patient-documents' })}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 font-medium text-brand-700 hover:bg-brand-50"
-                    >
-                      <ArrowDownTrayIcon className="h-4 w-4" /> Download
-                    </a>
-                  )}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+      <EntityTable
+        entity={entity}
+        columns={['documentType', 'file', 'uploadDate', 'description'].filter((c) => entity.readFields.includes(c))}
+        defaultSort={{ field: 'uploadDate', order: 'desc' }}
+        onOpen={(r) => setOpen(r.id)}
+        emptyTitle="No documents yet"
+        emptyDescription="Upload insurance cards, referral letters, or forms your care team asked for."
+        source="patient-documents"
+      />
       <RecordDrawer entity={entity} id={openId} onClose={() => setOpen(null)} source="patient-documents" title={(r) => asText(r.documentType) || 'Document'} />
       <CreateDrawer open={Boolean(upload)} onClose={() => setUpload(null)} title="Upload a document" description="Files are sent securely to your care team. Up to 20 MB.">
         <RecordForm

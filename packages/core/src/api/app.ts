@@ -78,6 +78,8 @@ const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 const ROLE_RECHECK_MS = 2 * 60_000;
 const MAX_FILTERS = 10;
 const LIST_CACHE_MS = 20_000;
+/** Most records a search by a linked name reads (it is matched on the server). */
+const CONNECTION_SEARCH_CAP = 2000;
 /** How often feature switches are re-read (other server instances may change them). */
 const FEATURE_RELOAD_MS = 30_000;
 const FILTER_OPERATORS = new Set([
@@ -653,9 +655,12 @@ export class HeadlessApp {
 
     const clientRules = this.clientFilters(q.get('filters'), entity, readable);
     const search = (q.get('q') ?? '').trim().slice(0, 100);
+    /** Search on a connection (an appointment's Patient): matched on the linked record's name, below. */
+    let connectionSearch: { key: string; text: string } | null = null;
     if (search) {
       const field = this.searchField(entity, q.get('searchField'), readable);
-      if (field) clientRules.push({ field: field.key, operator: 'contains', value: search });
+      if (field?.kind === 'connection') connectionSearch = { key: field.key, text: search.toLowerCase() };
+      else if (field) clientRules.push({ field: field.key, operator: 'contains', value: search });
     }
 
     // Scope is a top-level AND. A flat OR scope can only stand alone; with
@@ -678,6 +683,27 @@ export class HeadlessApp {
     if (sortField && !readable.has(sortField.key)) throw new HttpError(400, 'Cannot sort on that field.');
     const page = clampInt(q.get('page'), 1, 10_000, 1);
     const rowsPerPage = clampInt(q.get('rows'), 1, 1000, 25);
+
+    // Knack filters a connection by record id only, so a search by name runs
+    // here: Knack applies the scope (and any client filters), then rows whose
+    // linked record's name contains the text are kept. Scope is never relaxed.
+    if (connectionSearch) {
+      const { records: all, truncated } = await this.knack.listAll(
+        entity.objectKey,
+        { filters: rules.length ? { match, rules } : undefined, sortField: sortField?.key, sortOrder: q.get('order') === 'desc' ? 'desc' : 'asc' },
+        CONNECTION_SEARCH_CAP,
+      );
+      if (truncated) console.warn(`list: searched ${entity.slug} in memory from the first ${CONNECTION_SEARCH_CAP} records only.`);
+      const { key, text } = connectionSearch;
+      const kept = all.filter((r) => {
+        const raw = r[`${key}_raw`];
+        return Array.isArray(raw) && raw.some((c) => String((c as { identifier?: unknown }).identifier ?? '').toLowerCase().includes(text));
+      });
+      const pages = Math.max(1, Math.ceil(kept.length / rowsPerPage));
+      const records = kept.slice((page - 1) * rowsPerPage, page * rowsPerPage).map((r) => toDto(r, entity, readable));
+      await this.log(ctx, { kind: 'list', entity: entity.slug, count: records.length, recordId: parent?.id, source: q.get('source') ?? undefined });
+      return json(200, { records, total: kept.length, pages, page });
+    }
 
     const cacheKey = JSON.stringify([ctx.caller.accountId, ctx.caller.profiles, entity.objectKey, match, rules, sortField?.key, q.get('order'), page, rowsPerPage]);
     const cached = this.listCache.get(cacheKey);
