@@ -428,12 +428,18 @@ export const RecordForm = ({
 }: RecordFormProps) => {
   const formId = useId();
   const writable = mode === 'create' ? entity.createFields : entity.updateFields;
+  // Callers pass `fields` and `fixed` as literals, which are new objects on
+  // every render. Key the memo on their contents, or the form would rebuild
+  // its initial values (and wipe what the user typed) on every keystroke.
+  const fieldsKey = (fields ?? writable).join('|');
+  const fixedKey = Object.keys(fixed).sort().join('|');
   const shown = useMemo(() => {
-    const order = fields ?? writable;
+    const order = fieldsKey.split('|').filter(Boolean);
+    const fixedSlugs = new Set(fixedKey.split('|').filter(Boolean));
     return order
       .map((slug) => entity.fields.find((f) => f.slug === slug))
-      .filter((f): f is FieldInfo => Boolean(f) && writable.includes(f!.slug) && !(f!.slug in fixed) && !entity.forcedOnCreate.includes(f!.slug));
-  }, [entity, fields, writable, fixed]);
+      .filter((f): f is FieldInfo => Boolean(f) && writable.includes(f!.slug) && !fixedSlugs.has(f!.slug) && !entity.forcedOnCreate.includes(f!.slug));
+  }, [entity, fieldsKey, writable, fixedKey]);
 
   const initial = useMemo(() => {
     const out: Record<string, unknown> = {};

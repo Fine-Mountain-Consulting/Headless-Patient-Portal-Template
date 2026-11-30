@@ -81,6 +81,9 @@ export const Shell = ({
           </Link>
         )}
         userMenu={<UserMenu experience={experience} />}
+        // The credit is rendered below, inside <main>, so it clears the phone
+        // tab bar. The shell's own copy would show it twice.
+        attribution={false}
       >
         <main id="main" className={cx('focus:outline-none', tabs.length > 0 && 'pb-safe lg:pb-0')} tabIndex={-1}>
           {children}
