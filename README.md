@@ -119,24 +119,25 @@ For showing the portal to people, on a **non-HIPAA test app with synthetic data 
    KNACK_API_KEY=your-key node scripts/demo-logins.mjs --password 'choose-a-demo-password'
    ```
 
-2. Fill the demo patient with synthetic appointments, results, medications, messages, documents, contacts and visit notes. Every record created is listed in `.knack/` so `--remove` deletes exactly those.
-
-   ```bash
-   KNACK_API_KEY=your-key node scripts/seed-demo.mjs --email demo.patient@example.com \
-     --doctor demo.doctor@example.com --staff demo.staff@example.com
-   KNACK_API_KEY=your-key node scripts/seed-demo.mjs --email demo.patient@example.com --remove
-   ```
-
-3. Add the two lines the first script prints to `.env` (or your host's config):
+2. Add the two lines the first script prints to `.env` (or your host's config):
 
    ```bash
    DEMO_MODE=true
    DEMO_LOGINS=Patient|demo.patient@example.com|…;Doctor|demo.doctor@example.com|…
    ```
 
+3. Fill the demo patient with synthetic appointments, results, medications, messages, documents, contacts and visit notes. It first deletes whatever is connected to the demo patient and restores the demo logins' passwords, so it's safe to repeat; other patients are never touched.
+
+   ```bash
+   KNACK_API_KEY=your-key node scripts/seed-demo.mjs            # reset and seed
+   KNACK_API_KEY=your-key node scripts/seed-demo.mjs --remove   # delete the demo records only
+   ```
+
+**Nightly reset.** On Firebase, a second function, `patientPortalDemoReset`, runs the same reset every night at 3:00 AM Eastern when `DEMO_MODE=true`, so testers always start from a clean, current demo (dates move with today). It does nothing when demo mode is off.
+
 With `DEMO_MODE=true`, the sign-in page says this is a test site: no PHI, no HIPAA compliance implied or performed, demo data only. It lists the demo logins for one-click sign-in. The server refuses `DEMO_MODE` on the GovCloud host.
 
-**The demo logins are public.** Anyone who opens the page can use them. The Admin login can change or delete every record and switch portal features, so leave it out of `DEMO_LOGINS` for a public demo, or reset the data regularly.
+**The demo logins are public.** Anyone who opens the page can use them. The Admin login can change or delete every record and switch portal features, The nightly reset restores the demo patient's records, but not other records an admin deletes; leave Admin out of `DEMO_LOGINS` if that matters.
 
 ## Keeping up with Knack
 

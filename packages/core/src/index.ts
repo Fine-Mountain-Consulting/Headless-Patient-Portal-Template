@@ -9,3 +9,5 @@ export { checkTemplate, carryForward, diffSnapshots, type TemplateCheck } from '
 export { lockOf, type SlugLock } from './model/model.js';
 export { SECURITY_HEADERS, staticResponse } from './http/static.js';
 export { applyFeatures, MemoryFeatureStore, type FeatureStore, type FeatureStates, type FeatureState, type FeatureReport, type FeatureSpec } from './access/features.js';
+export { resetDemo, type ResetResult } from './demo/reset.js';
+export { KnackClient } from './knack/client.js';

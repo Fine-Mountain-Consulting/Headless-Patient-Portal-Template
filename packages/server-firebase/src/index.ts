@@ -11,10 +11,11 @@
  */
 import { readFileSync } from 'node:fs';
 import { onRequest } from 'firebase-functions/v2/https';
+import { onSchedule } from 'firebase-functions/v2/scheduler';
 import { defineSecret } from 'firebase-functions/params';
 import { initializeApp } from 'firebase-admin/app';
 import { fileURLToPath } from 'node:url';
-import { HeadlessApp, loadConfig, SECURITY_HEADERS, staticResponse, type AppSnapshot } from '@headless/core';
+import { HeadlessApp, KnackClient, loadConfig, resetDemo, SECURITY_HEADERS, staticResponse, type AppSnapshot } from '@headless/core';
 import { FirestoreAuditStore } from './firestoreAudit.js';
 import { FirestoreFeatureStore } from './firestoreFeatures.js';
 
@@ -23,12 +24,15 @@ const SESSION_SECRET = defineSecret('SESSION_SECRET');
 
 initializeApp();
 
+const readSnapshot = (): AppSnapshot => JSON.parse(readFileSync(new URL('./snapshot.json', import.meta.url), 'utf8')) as AppSnapshot;
+const readConfig = () => loadConfig({ ...process.env, KNACK_API_KEY: KNACK_API_KEY.value(), SESSION_SECRET: SESSION_SECRET.value() });
+
 let app: HeadlessApp | null = null;
 const getApp = (): HeadlessApp => {
   if (!app) {
-    const snapshot = JSON.parse(readFileSync(new URL('./snapshot.json', import.meta.url), 'utf8')) as AppSnapshot;
+    const snapshot = readSnapshot();
     app = new HeadlessApp({
-      config: loadConfig({ ...process.env, KNACK_API_KEY: KNACK_API_KEY.value(), SESSION_SECRET: SESSION_SECRET.value() }),
+      config: readConfig(),
       snapshot,
       audit: new FirestoreAuditStore(),
       features: new FirestoreFeatureStore(),
@@ -105,5 +109,38 @@ export const api = onRequest(
       for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) res.write(chunk);
     }
     res.end();
+  },
+);
+
+/**
+ * Demo deployments only: every night, put the demo data back (scripts/seed-demo.mjs
+ * does the same by hand). Testers cancel visits, send messages and change the
+ * demo passwords; this restores the demo logins and replaces only the records
+ * connected to the demo patient with fresh synthetic ones dated from today.
+ * Does nothing unless DEMO_MODE=true, which loadConfig refuses on GovCloud.
+ */
+export const patientPortalDemoReset = onSchedule(
+  {
+    schedule: 'every day 03:00',
+    timeZone: 'America/New_York',
+    region: process.env.FUNCTION_REGION ?? 'us-central1',
+    secrets: [KNACK_API_KEY, SESSION_SECRET],
+    memory: '512MiB',
+    timeoutSeconds: 540,
+    retryCount: 0,
+  },
+  async () => {
+    const config = readConfig();
+    if (!config.demoMode || !config.demoLogins.length) {
+      console.log('demo reset: DEMO_MODE is off; nothing to do.');
+      return;
+    }
+    const result = await resetDemo({
+      knack: new KnackClient(config.knackAppId, config.knackApiKey, config.knackApiHost),
+      snapshot: readSnapshot(),
+      logins: config.demoLogins,
+      log: (line) => console.log(`demo reset:${line}`),
+    });
+    console.log(`demo reset: done, ${result.deleted} deleted, ${result.created} created.`);
   },
 );
