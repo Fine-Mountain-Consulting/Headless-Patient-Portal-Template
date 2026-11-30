@@ -103,3 +103,22 @@ test('the page-load session check answers 200 null when nobody is signed in', as
   const patient = await cookieFor(['all_users', 'profile_2'], { object_1: id(1), object_2: id(11) });
   assert.equal((await call(app, patient, '/api/session')).body.user.email, 'x@example.com');
 });
+
+test('search by a connection matches the linked name, inside the caller\'s scope', async () => {
+  const app = new HeadlessApp({ config, snapshot: snap, audit: new MemoryAuditStore(), features: new MemoryFeatureStore() });
+  const patient = await cookieFor(['all_users', 'profile_2'], { object_1: id(1), object_2: id(11) });
+  const seen: unknown[] = [];
+  const row = (n: number, doctor: string, patientId: string) => ({ id: id(n), field_9: '', field_11_raw: [{ id: id(90 + n), identifier: doctor }], field_10_raw: [{ id: patientId, identifier: 'P' }] });
+  (app as unknown as { knack: unknown }).knack = {
+    listAll: async (_o: string, opts: { filters?: unknown }) => {
+      seen.push(opts.filters);
+      return { records: [row(1, 'Dr. Ada Smith', id(11)), row(2, 'Dr. Lee Jones', id(11))], truncated: false };
+    },
+  };
+  const { status, body } = await call(app, patient, '/api/records/appointments?q=smith&searchField=doctor');
+  assert.equal(status, 200);
+  assert.deepEqual(body.records.map((r: { id: string }) => r.id), [id(1)]);
+  assert.equal(body.total, 1);
+  // The patient's own-records scope still went to Knack.
+  assert.deepEqual(seen[0], { match: 'and', rules: [{ field: 'field_10', operator: 'is', value: id(11) }] });
+});

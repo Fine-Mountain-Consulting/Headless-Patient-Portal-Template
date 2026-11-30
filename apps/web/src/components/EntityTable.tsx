@@ -3,6 +3,7 @@ import { PlusIcon, XMarkIcon } from '@heroicons/react/24/outline';
 import { Button, DataTable, SearchInput, Select, type Column, type ColumnEdit, type SortState } from '../ui';
 import { refName, useList, useUpdate, type Filter, type Rec } from '../lib/records';
 import { fieldOf, isSystemField, type EntityInfo, type FieldInfo } from '../lib/schema';
+import { useSession } from '../lib/session';
 import { useTablePrefs } from '../lib/tablePrefs';
 import { FieldValue } from './fields';
 import { useDebounced } from '../lib/hooks';
@@ -27,12 +28,18 @@ export interface EntityTableProps {
   source?: string;
   /** Edit cells in place where the role may update the field. Default true. */
   inlineEdit?: boolean;
+  /**
+   * Columns the screen adds beside the Knack fields: a value looked up from
+   * another table, or a row button. Shown at the end unless `columns` places them.
+   */
+  extraColumns?: Array<Column<Rec>>;
 }
 
 /** Fields that can be columns at all. Rich text and passwords never are. */
 const columnable = (f: FieldInfo) => !isSystemField(f) && f.kind !== 'password' && f.kind !== 'rich_text' && f.kind !== 'roles';
 const sortable = (f: FieldInfo) => !['connection', 'file', 'image', 'address', 'computed', 'other'].includes(f.kind);
-const searchable = (f: FieldInfo) => ['short_text', 'name', 'email', 'phone', 'paragraph_text'].includes(f.kind);
+/** Connections are searched by the linked record's name (an appointment's patient or doctor). */
+const searchable = (f: FieldInfo) => ['short_text', 'name', 'email', 'phone', 'paragraph_text', 'connection'].includes(f.kind);
 /** Choice fields with a short list make good filters; free text makes a worse search box. */
 const filterable = (f: FieldInfo) => f.kind === 'choice' && (f.options?.length ?? 0) > 0 && (f.options?.length ?? 0) <= 30;
 const MAX_FILTERS = 3;
@@ -93,6 +100,7 @@ export const EntityTable = ({
   pageSize = 25,
   source,
   inlineEdit = true,
+  extraColumns,
 }: EntityTableProps) => {
   const parentSlug = parent?.field;
   const tableSource = source ?? entity.slug;
@@ -113,7 +121,8 @@ export const EntityTable = ({
    * too, without a code change.
    */
   const defaults = useMemo(() => {
-    const initial = columns ?? fields.slice(0, maxColumns).map((f) => f.slug);
+    const base = columns ?? fields.slice(0, maxColumns).map((f) => f.slug);
+    const initial = [...base, ...(extraColumns ?? []).map((c) => c.key).filter((k) => !base.includes(k))];
     return {
       layout: { order: initial, hidden: fields.map((f) => f.slug).filter((s) => !initial.includes(s)) },
       sort: defaultSort,
@@ -121,7 +130,7 @@ export const EntityTable = ({
       groupBy: null,
       filters: {},
     };
-  }, [columns, fields, maxColumns, defaultSort, pageSize]);
+  }, [columns, fields, maxColumns, defaultSort, pageSize, extraColumns]);
 
   const { prefs, update: setPrefs, reset } = useTablePrefs(`${entity.slug}:${tableSource}`, defaults);
   const [page, setPage] = useState(1);
@@ -129,7 +138,10 @@ export const EntityTable = ({
   const [search, setSearch] = useState('');
   const q = useDebounced(search, 300);
 
-  const searchFields = fields.filter(searchable);
+  // A link to the signed-in person's own record (a patient's "Patient") is the same on every row: not worth searching.
+  const { me } = useSession();
+  const mine = new Set((me?.roles ?? []).map((r) => r.slug));
+  const searchFields = fields.filter((f) => searchable(f) && !(f.kind === 'connection' && f.target && mine.has(f.target)));
   const defaultSearchField =
     entity.identifier && searchFields.some((f) => f.slug === entity.identifier) ? entity.identifier : searchFields[0]?.slug;
   const [searchField, setSearchField] = useState<string | undefined>(defaultSearchField);
@@ -149,8 +161,8 @@ export const EntityTable = ({
   const [editError, setEditError] = useState<string | null>(null);
 
   const cols = useMemo<Array<Column<Rec>>>(
-    () =>
-      fields.map((f) => ({
+    () => [
+      ...fields.map((f) => ({
         key: f.slug,
         header: f.name,
         sortable: sortable(f),
@@ -161,7 +173,9 @@ export const EntityTable = ({
         // re-checks every write against the record, so this is courtesy.
         edit: canEditCells && entity.updateFields.includes(f.slug) && !f.readOnly ? editorFor(f) : undefined,
       })),
-    [fields, entity, canEditCells],
+      ...(extraColumns ?? []),
+    ],
+    [fields, entity, canEditCells, extraColumns],
   );
 
   const filters: Filter[] = [
